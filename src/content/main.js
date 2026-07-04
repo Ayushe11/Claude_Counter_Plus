@@ -120,6 +120,7 @@
 
 	let currentConversationId = null;
 	let currentOrgId = null;
+	let currentConversationData = null;
 
 	let usageState = null; // last snapshot
 	let usageResetMs = { five_hour: null, seven_day: null }; // cached parsed timestamps
@@ -128,9 +129,45 @@
 	let lastUsageUpdateMs = 0;
 	const rolloverHandledForResetMs = { five_hour: null, seven_day: null };
 
+	async function copyTextToClipboard(text) {
+		if (!text) return false;
+		try {
+			if (navigator?.clipboard?.writeText) {
+				await navigator.clipboard.writeText(text);
+				return true;
+			}
+		} catch {
+			// ignore
+		}
+
+		const textarea = document.createElement('textarea');
+		textarea.value = text;
+		textarea.setAttribute('readonly', '');
+		textarea.style.position = 'fixed';
+		textarea.style.left = '-9999px';
+		document.body.appendChild(textarea);
+		textarea.select();
+		document.execCommand('copy');
+		document.body.removeChild(textarea);
+		return true;
+	}
+
+	async function handoffConversation(provider = 'chatgpt') {
+		if (!currentConversationData) return false;
+		const prompt = CC.tokens.buildHandoffPrompt(currentConversationData, { provider });
+		await copyTextToClipboard(prompt);
+		const target = provider === 'gemini' ? 'https://gemini.google.com/' : 'https://chatgpt.com/';
+		window.open(target, '_blank', 'noopener,noreferrer');
+		ui.showHandoffStatus(provider);
+		return true;
+	}
+
 	const ui = new CC.ui.CounterUI({
 		onUsageRefresh: async () => {
 			await refreshUsage();
+		},
+		onHandoff: async (provider) => {
+			await handoffConversation(provider);
 		}
 	});
 	ui.initialize();
@@ -205,6 +242,7 @@
 		updateOrgIdIfNeeded(orgId);
 		if (!data) return;
 
+		currentConversationData = data;
 		const metrics = await CC.tokens.computeConversationMetrics(data);
 		ui.setConversationMetrics({ totalTokens: metrics.totalTokens, cachedUntil: metrics.cachedUntil });
 	}
@@ -220,6 +258,7 @@
 
 	async function handleUrlChange() {
 		currentConversationId = getConversationId();
+		currentConversationData = null;
 
 		// Attach usage line and header independently - they have different anchor elements
 		// and CHAT_MENU_TRIGGER doesn't exist on home/new pages

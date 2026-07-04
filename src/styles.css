@@ -2,10 +2,67 @@
 .cc-header {
 	margin-top: 2px;
 	user-select: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
 }
 
 .cc-headerItem {
 	white-space: nowrap;
+}
+
+.cc-headerActions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	position: relative;
+}
+
+.cc-handoffButton {
+	border: 1px solid currentColor;
+	border-radius: 999px;
+	padding: 2px 8px;
+	font-size: 11px;
+	line-height: 1.2;
+	background: transparent;
+	cursor: pointer;
+	color: inherit;
+}
+
+.cc-handoffButton--disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+.cc-handoffMenu {
+	position: absolute;
+	top: calc(100% + 4px);
+	left: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px;
+	border: 1px solid rgba(0, 0, 0, 0.12);
+	border-radius: 8px;
+	background: var(--bg-bg-500, #ffffff);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+	z-index: 100;
+}
+
+.cc-handoffMenuButton {
+	border: 0;
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: transparent;
+	text-align: left;
+	cursor: pointer;
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.cc-handoffMenuButton:hover {
+	background: rgba(0, 0, 0, 0.06);
 }
 
 /* Usage row: session + weekly */

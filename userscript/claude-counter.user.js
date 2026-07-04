@@ -307,6 +307,26 @@
 		return parts.join('\n');
 	}
 
+	function buildConversationTranscript(conversation) {
+		const trunk = buildTrunk(conversation);
+		const lines = [];
+		for (const msg of trunk) {
+			const sender = msg?.sender === 'assistant' ? 'Assistant' : msg?.sender === 'user' ? 'User' : 'Other';
+			const text = stringifyMessageCountables(msg);
+			if (!text) continue;
+			lines.push(`${sender}: ${text}`);
+		}
+		return lines.join('\n\n');
+	}
+
+	function buildHandoffPrompt(conversation, { provider = 'chatgpt' } = {}) {
+		const providerLabel = provider === 'gemini' ? 'Gemini' : 'ChatGPT';
+		const transcript = buildConversationTranscript(conversation);
+		const intro = `Please continue this conversation in ${providerLabel} using the transcript below. Preserve the context and continue naturally from the last assistant message.`;
+		const body = transcript || 'Conversation transcript is empty.';
+		return `${intro}\n\nConversation transcript:\n\n${body}`;
+	}
+
 	async function hashString(str) {
 		if (!crypto?.subtle?.digest) return null;
 		try {
@@ -383,7 +403,7 @@
 		};
 	}
 
-	CC.tokens = { computeConversationMetrics };
+	CC.tokens = { computeConversationMetrics, buildConversationTranscript, buildHandoffPrompt };
 })();
 
 
@@ -486,10 +506,12 @@
 	}
 
 	class CounterUI {
-		constructor({ onUsageRefresh } = {}) {
+		constructor({ onUsageRefresh, onHandoff } = {}) {
 			this.onUsageRefresh = onUsageRefresh || null;
+			this.onHandoff = onHandoff || null;
 
 			this.headerContainer = null;
+			this.headerActions = null;
 			this.headerDisplay = null;
 			this.lengthGroup = null;
 			this.lengthDisplay = null;
@@ -513,6 +535,12 @@
 			this.sessionWindowStartMs = null;
 			this.weeklyWindowStartMs = null;
 			this.refreshingUsage = false;
+			this.showHandoff = false;
+			this.handoffButton = null;
+			this.handoffMenu = null;
+			this.handoffVisible = false;
+			this.handoffResetTimer = null;
+			this.autoHandoffTriggered = false;
 
 			this.domObserver = null;
 		}
@@ -555,6 +583,9 @@
 			this.headerDisplay = document.createElement('span');
 			this.headerDisplay.className = 'cc-headerItem';
 
+			this.headerActions = document.createElement('span');
+			this.headerActions.className = 'cc-headerActions';
+
 			this.lengthGroup = document.createElement('span');
 			this.lengthDisplay = document.createElement('span');
 			this.cachedDisplay = document.createElement('span');
@@ -562,6 +593,8 @@
 
 			this.lengthGroup.appendChild(this.lengthDisplay);
 			this.headerDisplay.appendChild(this.lengthGroup);
+
+			this._initHandoffControls();
 
 			// Usage line (session + weekly)
 			this._initUsageLine();
@@ -603,6 +636,71 @@
 				}
 			});
 			this.domObserver.observe(document.body, { childList: true, subtree: true });
+		}
+
+		_initHandoffControls() {
+			this.handoffButton = document.createElement('button');
+			this.handoffButton.type = 'button';
+			this.handoffButton.className = 'cc-handoffButton';
+			this.handoffButton.textContent = 'Handoff';
+			this.handoffButton.addEventListener('click', (event) => {
+				event.stopPropagation();
+				this.toggleHandoffMenu();
+			});
+
+			this.handoffMenu = document.createElement('div');
+			this.handoffMenu.className = 'cc-handoffMenu cc-hidden';
+
+			const makeProviderButton = (provider, label) => {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'cc-handoffMenuButton';
+				btn.textContent = label;
+				btn.addEventListener('click', async () => {
+					this.hideHandoffMenu();
+					if (this.onHandoff) {
+						await this.onHandoff(provider);
+					}
+				});
+				return btn;
+			};
+
+			this.handoffMenu.appendChild(makeProviderButton('chatgpt', 'Continue in ChatGPT'));
+			this.handoffMenu.appendChild(makeProviderButton('gemini', 'Continue in Gemini'));
+			this.headerActions.appendChild(this.handoffButton);
+			this.headerActions.appendChild(this.handoffMenu);
+
+			document.addEventListener('click', (event) => {
+				if (!this.headerActions?.contains(event.target)) {
+					this.hideHandoffMenu();
+				}
+			});
+		}
+
+		toggleHandoffMenu() {
+			if (!this.handoffMenu || !this.handoffButton) return;
+			if (this.handoffVisible) {
+				this.hideHandoffMenu();
+			} else {
+				this.handoffMenu.classList.remove('cc-hidden');
+				this.handoffVisible = true;
+			}
+		}
+
+		hideHandoffMenu() {
+			if (!this.handoffMenu) return;
+			this.handoffMenu.classList.add('cc-hidden');
+			this.handoffVisible = false;
+		}
+
+		showHandoffStatus(provider) {
+			if (!this.handoffButton) return;
+			const label = provider === 'gemini' ? 'Gemini ready' : 'ChatGPT ready';
+			this.handoffButton.textContent = label;
+			clearTimeout(this.handoffResetTimer);
+			this.handoffResetTimer = setTimeout(() => {
+				this.handoffButton.textContent = 'Handoff';
+			}, 1800);
 		}
 
 		_initUsageLine() {
@@ -758,8 +856,12 @@
 
 		setConversationMetrics({ totalTokens, cachedUntil } = {}) {
 			this.pendingCache = false;
+			this.showHandoff = typeof totalTokens === 'number' && totalTokens >= Math.max(10000, Math.floor(CC.CONST.CONTEXT_LIMIT_TOKENS * 0.8));
+			this.handoffButton?.classList.toggle('cc-hidden', !this.showHandoff);
+			this.handoffButton?.classList.toggle('cc-handoffButton--disabled', !this.onHandoff);
 
 			if (typeof totalTokens !== 'number') {
+				this.autoHandoffTriggered = false;
 				this.lengthDisplay.textContent = '';
 				this.cachedDisplay.textContent = '';
 				this.lastCachedUntilMs = null;
@@ -976,7 +1078,7 @@
 	CC.__ccUserscriptStarted = true;
 
 	const STYLE_ID = 'cc-userscript-styles';
-	const STYLES = '/* Header: tokens + cache timer */\n.cc-header {\n\tmargin-top: 2px;\n\tuser-select: none;\n}\n\n.cc-headerItem {\n\twhite-space: nowrap;\n}\n\n/* Usage row: session + weekly */\n.cc-usageRow {\n\tposition: relative;\n\tz-index: 50;\n\tcursor: pointer;\n\tuser-select: none;\n\ttransition: opacity 150ms ease;\n}\n\n.cc-usageRow--dim {\n\topacity: 0.6;\n}\n\n.cc-usageGroup {\n\tdisplay: flex;\n\talign-items: center;\n\tgap: 8px;\n\tflex: 1;\n\tmin-width: 0;\n}\n\n.cc-usageGroup--single {\n\twidth: 100%;\n}\n\n.cc-usageGroup--weekly {\n\tjustify-content: flex-end;\n}\n\n.cc-usageText {\n\twhite-space: nowrap;\n}\n\n/* Bars (mini + usage) */\n.cc-bar {\n\t--cc-radius: 3px;\n\t--cc-stroke: transparent;\n\t--cc-fill: transparent;\n\t--cc-fill-warn: var(--cc-fill);\n\t--cc-marker: transparent;\n\n\tposition: relative;\n\tbox-sizing: border-box;\n\twidth: 100%;\n\theight: 6px;\n\tborder-radius: var(--cc-radius);\n\tborder: 1px solid var(--cc-stroke);\n\toverflow: visible;\n\tuser-select: none;\n}\n\n.cc-bar__fill {\n\twidth: 0%;\n\theight: 100%;\n\tbackground: var(--cc-fill);\n\ttransition: width 300ms ease, background-color 300ms ease;\n\tborder-top-left-radius: max(0px, calc(var(--cc-radius) - 1px));\n\tborder-bottom-left-radius: max(0px, calc(var(--cc-radius) - 1px));\n\tborder-top-right-radius: 0;\n\tborder-bottom-right-radius: 0;\n}\n\n.cc-bar__fill.cc-full {\n\tborder-top-right-radius: max(0px, calc(var(--cc-radius) - 1px));\n\tborder-bottom-right-radius: max(0px, calc(var(--cc-radius) - 1px));\n}\n\n.cc-bar__fill.cc-warn {\n\tbackground: var(--cc-fill-warn);\n}\n\n.cc-bar__marker {\n\tposition: absolute;\n\ttop: 0;\n\tbottom: 0;\n\tleft: 0%;\n\twidth: 2px;\n\tbackground: var(--cc-marker);\n\tpointer-events: none;\n}\n\n.cc-bar--mini {\n\twidth: 60px;\n\theight: 7px;\n\t--cc-radius: 2px;\n}\n\n.cc-bar--usage {\n\theight: 10px;\n\tflex: 1;\n}\n\n/* Tooltips */\n.cc-tooltip {\n\tposition: fixed;\n\tz-index: 9999;\n\tpadding: 4px 8px;\n\tborder-radius: 4px;\n\tfont-size: 12px;\n\twhite-space: pre-line;\n\tuser-select: none;\n\tpointer-events: none;\n\topacity: 0;\n\ttransition: opacity 200ms ease;\n}\n\n.cc-tooltipTrigger {\n\t-webkit-touch-callout: none;\n\t-webkit-user-select: none;\n\tuser-select: none;\n\tcursor: help;\n}\n\n/* Hide optional elements completely (no layout space) */\n.cc-hidden {\n\tdisplay: none !important;\n}\n';
+	const STYLES = '/* Header: tokens + cache timer */\n.cc-header {\n\tmargin-top: 2px;\n\tuser-select: none;\n\tdisplay: flex;\n\talign-items: center;\n\tgap: 8px;\n\tflex-wrap: wrap;\n}\n\n.cc-headerItem {\n\twhite-space: nowrap;\n}\n\n.cc-headerActions {\n\tdisplay: inline-flex;\n\talign-items: center;\n\tgap: 6px;\n\tposition: relative;\n}\n\n.cc-handoffButton {\n\tborder: 1px solid currentColor;\n\tborder-radius: 999px;\n\tpadding: 2px 8px;\n\tfont-size: 11px;\n\tline-height: 1.2;\n\tbackground: transparent;\n\tcursor: pointer;\n\tcolor: inherit;\n}\n\n.cc-handoffButton--disabled {\n\topacity: 0.6;\n\tcursor: not-allowed;\n}\n\n.cc-handoffMenu {\n\tposition: absolute;\n\ttop: calc(100% + 4px);\n\tleft: 0;\n\tdisplay: flex;\n\tflex-direction: column;\n\tgap: 4px;\n\tpadding: 6px;\n\tborder: 1px solid rgba(0, 0, 0, 0.12);\n\tborder-radius: 8px;\n\tbackground: var(--bg-bg-500, #ffffff);\n\tbox-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);\n\tz-index: 100;\n}\n\n.cc-handoffMenuButton {\n\tborder: 0;\n\tpadding: 4px 8px;\n\tborder-radius: 6px;\n\tbackground: transparent;\n\ttext-align: left;\n\tcursor: pointer;\n\tfont-size: 11px;\n\twhite-space: nowrap;\n}\n\n.cc-handoffMenuButton:hover {\n\tbackground: rgba(0, 0, 0, 0.06);\n}\n\n/* Usage row: session + weekly */\n.cc-usageRow {\n\tposition: relative;\n\tz-index: 50;\n\tcursor: pointer;\n\tuser-select: none;\n\ttransition: opacity 150ms ease;\n}\n\n.cc-usageRow--dim {\n\topacity: 0.6;\n}\n\n.cc-usageGroup {\n\tdisplay: flex;\n\talign-items: center;\n\tgap: 8px;\n\tflex: 1;\n\tmin-width: 0;\n}\n\n.cc-usageGroup--single {\n\twidth: 100%;\n}\n\n.cc-usageGroup--weekly {\n\tjustify-content: flex-end;\n}\n\n.cc-usageText {\n\twhite-space: nowrap;\n}\n\n/* Bars (mini + usage) */\n.cc-bar {\n\t--cc-radius: 3px;\n\t--cc-stroke: transparent;\n\t--cc-fill: transparent;\n\t--cc-fill-warn: var(--cc-fill);\n\t--cc-marker: transparent;\n\n\tposition: relative;\n\tbox-sizing: border-box;\n\twidth: 100%;\n\theight: 6px;\n\tborder-radius: var(--cc-radius);\n\tborder: 1px solid var(--cc-stroke);\n\toverflow: visible;\n\tuser-select: none;\n}\n\n.cc-bar__fill {\n\twidth: 0%;\n\theight: 100%;\n\tbackground: var(--cc-fill);\n\ttransition: width 300ms ease, background-color 300ms ease;\n\tborder-top-left-radius: max(0px, calc(var(--cc-radius) - 1px));\n\tborder-bottom-left-radius: max(0px, calc(var(--cc-radius) - 1px));\n\tborder-top-right-radius: 0;\n\tborder-bottom-right-radius: 0;\n}\n\n.cc-bar__fill.cc-full {\n\tborder-top-right-radius: max(0px, calc(var(--cc-radius) - 1px));\n\tborder-bottom-right-radius: max(0px, calc(var(--cc-radius) - 1px));\n}\n\n.cc-bar__fill.cc-warn {\n\tbackground: var(--cc-fill-warn);\n}\n\n.cc-bar__marker {\n\tposition: absolute;\n\ttop: 0;\n\tbottom: 0;\n\tleft: 0%;\n\twidth: 2px;\n\tbackground: var(--cc-marker);\n\tpointer-events: none;\n}\n\n.cc-bar--mini {\n\twidth: 60px;\n\theight: 7px;\n\t--cc-radius: 2px;\n}\n\n.cc-bar--usage {\n\theight: 10px;\n\tflex: 1;\n}\n\n/* Tooltips */\n.cc-tooltip {\n\tposition: fixed;\n\tz-index: 9999;\n\tpadding: 4px 8px;\n\tborder-radius: 4px;\n\tfont-size: 12px;\n\twhite-space: pre-line;\n\tuser-select: none;\n\tpointer-events: none;\n\topacity: 0;\n\ttransition: opacity 200ms ease;\n}\n\n.cc-tooltipTrigger {\n\t-webkit-touch-callout: none;\n\t-webkit-user-select: none;\n\tuser-select: none;\n\tcursor: help;\n}\n\n/* Hide optional elements completely (no layout space) */\n.cc-hidden {\n\tdisplay: none !important;\n}\n';
 
 	function injectStyles() {
 		if (document.getElementById(STYLE_ID)) return;
@@ -1073,6 +1175,7 @@
 
 	let currentConversationId = null;
 	let currentOrgId = null;
+	let currentConversationData = null;
 
 	let usageState = null;
 	let usageResetMs = { five_hour: null, seven_day: null };
@@ -1081,9 +1184,45 @@
 	let lastUsageUpdateMs = 0;
 	const rolloverHandledForResetMs = { five_hour: null, seven_day: null };
 
+	async function copyTextToClipboard(text) {
+		if (!text) return false;
+		try {
+			if (navigator?.clipboard?.writeText) {
+				await navigator.clipboard.writeText(text);
+				return true;
+			}
+		} catch {
+			// ignore
+		}
+
+		const textarea = document.createElement('textarea');
+		textarea.value = text;
+		textarea.setAttribute('readonly', '');
+		textarea.style.position = 'fixed';
+		textarea.style.left = '-9999px';
+		document.body.appendChild(textarea);
+		textarea.select();
+		document.execCommand('copy');
+		document.body.removeChild(textarea);
+		return true;
+	}
+
+	async function handoffConversation(provider = 'chatgpt') {
+		if (!currentConversationData) return false;
+		const prompt = CC.tokens.buildHandoffPrompt(currentConversationData, { provider });
+		await copyTextToClipboard(prompt);
+		const target = provider === 'gemini' ? 'https://gemini.google.com/' : 'https://chatgpt.com/';
+		window.open(target, '_blank', 'noopener,noreferrer');
+		ui.showHandoffStatus(provider);
+		return true;
+	}
+
 	const ui = new CC.ui.CounterUI({
 		onUsageRefresh: async () => {
 			await refreshUsage();
+		},
+		onHandoff: async (provider) => {
+			await handoffConversation(provider);
 		}
 	});
 
@@ -1174,6 +1313,7 @@
 		updateOrgIdIfNeeded(orgId);
 		if (!data) return;
 
+		currentConversationData = data;
 		const metrics = await CC.tokens.computeConversationMetrics(data);
 		ui.setConversationMetrics({ totalTokens: metrics.totalTokens, cachedUntil: metrics.cachedUntil });
 	}
@@ -1185,6 +1325,7 @@
 
 	async function handleUrlChange() {
 		currentConversationId = getConversationId();
+		currentConversationData = null;
 
 		waitForElement(CC.DOM.MODEL_SELECTOR_DROPDOWN, 60000).then((el) => {
 			if (el) ui.attachUsageLine();

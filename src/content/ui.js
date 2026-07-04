@@ -97,10 +97,12 @@
 	}
 
 	class CounterUI {
-		constructor({ onUsageRefresh } = {}) {
+		constructor({ onUsageRefresh, onHandoff } = {}) {
 			this.onUsageRefresh = onUsageRefresh || null;
+			this.onHandoff = onHandoff || null;
 
 			this.headerContainer = null;
+			this.headerActions = null;
 			this.headerDisplay = null;
 			this.lengthGroup = null;
 			this.lengthDisplay = null;
@@ -124,6 +126,12 @@
 			this.sessionWindowStartMs = null;
 			this.weeklyWindowStartMs = null;
 			this.refreshingUsage = false;
+			this.showHandoff = false;
+			this.handoffButton = null;
+			this.handoffMenu = null;
+			this.handoffVisible = false;
+			this.handoffResetTimer = null;
+			this.autoHandoffTriggered = false;
 
 			this.domObserver = null;
 		}
@@ -166,6 +174,9 @@
 			this.headerDisplay = document.createElement('span');
 			this.headerDisplay.className = 'cc-headerItem';
 
+			this.headerActions = document.createElement('span');
+			this.headerActions.className = 'cc-headerActions';
+
 			this.lengthGroup = document.createElement('span');
 			this.lengthDisplay = document.createElement('span');
 			this.cachedDisplay = document.createElement('span');
@@ -173,6 +184,8 @@
 
 			this.lengthGroup.appendChild(this.lengthDisplay);
 			this.headerDisplay.appendChild(this.lengthGroup);
+
+			this._initHandoffControls();
 
 			// Usage line (session + weekly)
 			this._initUsageLine();
@@ -214,6 +227,71 @@
 				}
 			});
 			this.domObserver.observe(document.body, { childList: true, subtree: true });
+		}
+
+		_initHandoffControls() {
+			this.handoffButton = document.createElement('button');
+			this.handoffButton.type = 'button';
+			this.handoffButton.className = 'cc-handoffButton';
+			this.handoffButton.textContent = 'Handoff';
+			this.handoffButton.addEventListener('click', (event) => {
+				event.stopPropagation();
+				this.toggleHandoffMenu();
+			});
+
+			this.handoffMenu = document.createElement('div');
+			this.handoffMenu.className = 'cc-handoffMenu cc-hidden';
+
+			const makeProviderButton = (provider, label) => {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'cc-handoffMenuButton';
+				btn.textContent = label;
+				btn.addEventListener('click', async () => {
+					this.hideHandoffMenu();
+					if (this.onHandoff) {
+						await this.onHandoff(provider);
+					}
+				});
+				return btn;
+			};
+
+			this.handoffMenu.appendChild(makeProviderButton('chatgpt', 'Continue in ChatGPT'));
+			this.handoffMenu.appendChild(makeProviderButton('gemini', 'Continue in Gemini'));
+			this.headerActions.appendChild(this.handoffButton);
+			this.headerActions.appendChild(this.handoffMenu);
+
+			document.addEventListener('click', (event) => {
+				if (!this.headerActions?.contains(event.target)) {
+					this.hideHandoffMenu();
+				}
+			});
+		}
+
+		toggleHandoffMenu() {
+			if (!this.handoffMenu || !this.handoffButton) return;
+			if (this.handoffVisible) {
+				this.hideHandoffMenu();
+			} else {
+				this.handoffMenu.classList.remove('cc-hidden');
+				this.handoffVisible = true;
+			}
+		}
+
+		hideHandoffMenu() {
+			if (!this.handoffMenu) return;
+			this.handoffMenu.classList.add('cc-hidden');
+			this.handoffVisible = false;
+		}
+
+		showHandoffStatus(provider) {
+			if (!this.handoffButton) return;
+			const label = provider === 'gemini' ? 'Gemini ready' : 'ChatGPT ready';
+			this.handoffButton.textContent = label;
+			clearTimeout(this.handoffResetTimer);
+			this.handoffResetTimer = setTimeout(() => {
+				this.handoffButton.textContent = 'Handoff';
+			}, 1800);
 		}
 
 		_initUsageLine() {
@@ -369,8 +447,12 @@
 
 		setConversationMetrics({ totalTokens, cachedUntil } = {}) {
 			this.pendingCache = false;
+			this.showHandoff = typeof totalTokens === 'number' && totalTokens >= Math.max(10000, Math.floor(CC.CONST.CONTEXT_LIMIT_TOKENS * 0.8));
+			this.handoffButton?.classList.toggle('cc-hidden', !this.showHandoff);
+			this.handoffButton?.classList.toggle('cc-handoffButton--disabled', !this.onHandoff);
 
 			if (typeof totalTokens !== 'number') {
+				this.autoHandoffTriggered = false;
 				this.lengthDisplay.textContent = '';
 				this.cachedDisplay.textContent = '';
 				this.lastCachedUntilMs = null;
@@ -449,7 +531,15 @@
 				this.headerDisplay.replaceChildren(this.lengthGroup);
 			}
 
+			this.headerActions.classList.toggle('cc-hidden', !this.showHandoff);
+			this.headerActions.replaceChildren();
+			if (this.showHandoff) {
+				this.headerActions.appendChild(this.handoffButton);
+				this.headerActions.appendChild(this.handoffMenu);
+			}
+
 			this.headerContainer.appendChild(this.headerDisplay);
+			this.headerContainer.appendChild(this.headerActions);
 		}
 
 		setUsage(usage) {

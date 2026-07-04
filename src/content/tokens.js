@@ -132,6 +132,26 @@
 		return parts.join('\n');
 	}
 
+	function buildConversationTranscript(conversation) {
+		const trunk = buildTrunk(conversation);
+		const lines = [];
+		for (const msg of trunk) {
+			const sender = msg?.sender === 'assistant' ? 'Assistant' : msg?.sender === 'user' ? 'User' : 'Other';
+			const text = stringifyMessageCountables(msg);
+			if (!text) continue;
+			lines.push(`${sender}: ${text}`);
+		}
+		return lines.join('\n\n');
+	}
+
+	function buildHandoffPrompt(conversation, { provider = 'chatgpt' } = {}) {
+		const providerLabel = provider === 'gemini' ? 'Gemini' : 'ChatGPT';
+		const transcript = buildConversationTranscript(conversation);
+		const intro = `Please continue this conversation in ${providerLabel} using the transcript below. Preserve the context and continue naturally from the last assistant message.`;
+		const body = transcript || 'Conversation transcript is empty.';
+		return `${intro}\n\nConversation transcript:\n\n${body}`;
+	}
+
 	async function hashString(str) {
 		if (!CC.bridge?.requestHash) return null;
 		try {
@@ -206,5 +226,12 @@
 		};
 	}
 
-	CC.tokens = { computeConversationMetrics };
+	CC.tokens = { computeConversationMetrics, buildConversationTranscript, buildHandoffPrompt };
+
+	if (typeof module !== 'undefined' && module.exports) {
+		module.exports = {
+			buildConversationTranscript,
+			buildHandoffPrompt
+		};
+	}
 })();
